@@ -351,10 +351,7 @@ def _compute_factual_auc(
                 out = model.forward(x=X, a=A, t=T, y=Y, mask=M)  # type: ignore[call-arg]
                 y_prob = torch.sigmoid(out["y_logits"])
             elif model_name == "vae":
-                mu, _logvar = model.encode(x=X, a=A, t=T, y=Y, mask=M)  # type: ignore[attr-defined]
-                out = model.decode(  # type: ignore[attr-defined]
-                    x=X, a=A, t=T, mask=M, z=mu, y=Y, teacher_forcing=True, stochastic_y=False
-                )
+                out = model.predict_prefix(x=X, a=A, t=T, y=Y, mask=M)
                 y_prob = torch.sigmoid(out["y_logits"])
             elif model_name == "timegan":
                 z_dim = int(getattr(getattr(model, "cfg", None), "z_dim", 16))
@@ -606,6 +603,28 @@ def _roc_auc_score(y_true: np.ndarray, y_score: np.ndarray) -> float:
 
 def main(argv: Optional[list[str]] = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["reference"]:
+        return _reference(arguments[1:])
+    if arguments[:1] in (["rct"], ["--rct"]):
+        from scripts.final_rct.run import main as run_trials
+
+        previous = sys.argv
+        try:
+            sys.argv = [previous[0], *arguments[1:]]
+            run_trials()
+        finally:
+            sys.argv = previous
+        return 0
+    if arguments[:1] == ["multistep"]:
+        return _reference(arguments)
+    if arguments[:1] == ["train"]:
+        arguments.pop(0)
+    from src.trajectory_cli import main as train_trajectories
+
+    return train_trajectories(arguments)
+
+
+def _reference(arguments: list[str]) -> int:
     if arguments and arguments[0] == "train":
         arguments.pop(0)
     if arguments and arguments[0] in {"rct", "--rct"}:
@@ -1208,7 +1227,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                                     "model": model_key,
                                     "dataset": ds_name,
                                     "predictor": predictor,
-                                    "setting": "TRTS",
+                                    "setting": "TRTR",
                                     "auc": np.nan,
                                     "rmse": np.nan,
                                     "brier": np.nan,

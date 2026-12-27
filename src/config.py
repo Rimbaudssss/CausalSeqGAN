@@ -50,7 +50,7 @@ DATASET_SPECIFIC_KNOBS = {
         "cf_every": 8,
         "d_k": 64,
         "w_do": 0.05,
-        "w_cf": 0.005,
+        "w_cf": 0.0,
     },
     "statics": {
         "dynamics": "gru",
@@ -85,7 +85,7 @@ MODEL_KNOBS = {
         "d_k": 64,
         "k_c_ratio": 0.5,
         "w_do": 0.05,
-        "w_cf": 0.02,
+        "w_cf": 0.0,
         "causal_every": 20,
         "cf_every": 10,
         "grl_lambda": 1.0,

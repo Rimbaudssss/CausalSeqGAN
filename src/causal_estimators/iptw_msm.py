@@ -237,8 +237,7 @@ class IPTWMSM(CausalEstimator):
         if log_w.size == 0:
             return np.zeros_like(log_w)
 
-        max_log_w = np.max(log_w)
-        w = np.exp(log_w - max_log_w)
+        w = np.exp(np.minimum(log_w.astype(np.float64), 700.0))
         if self.cfg.clip is not None:
             w = np.clip(w, 0.0, float(self.cfg.clip))
         if self.cfg.self_normalized:
@@ -291,7 +290,9 @@ class IPTWMSM(CausalEstimator):
             sel = np.ones(T.shape[0], dtype=bool)
         t_end_full = t0 + max_h
         t_slice_full = T[:, t0 : t_end_full + 1]
-        matched_full = np.all(t_slice_full == action, axis=1)
+        matched_full = np.all(
+            (t_slice_full == action) & (mask[:, t0 : t_end_full + 1] > 0.5), axis=1
+        )
         arm_support = int(np.sum(sel & matched_full))
         if arm_support == 0:
             mu = np.full(horizon + 1, np.nan, dtype=np.float64)
@@ -309,28 +310,26 @@ class IPTWMSM(CausalEstimator):
 
         rng = np.random.default_rng(int(seed))
         mu_samples = []
-        for _ in range(int(n_boot)):
-            idx = rng.integers(0, T.shape[0], size=T.shape[0])
-            idx = idx[sel[idx]]
-            if idx.size == 0:
-                mu_samples.append(np.full(horizon + 1, np.nan, dtype=np.float64))
-                continue
+        idx_all = np.flatnonzero(sel)
+        for rep in range(1 + (int(n_boot) if n_boot > 1 else 0)):
+            idx = idx_all if rep == 0 else rng.choice(idx_all, size=len(idx_all))
             mu = np.full(horizon + 1, np.nan, dtype=np.float64)
             for h in range(max_h + 1):
-                t_end = t0 + h
-                w = self._weights_up_to(logp_num[idx], logp_den[idx], mask[idx], t_end)
-                t_slice = T[idx, t0 : t_end + 1]
-                arm = np.all(t_slice == action, axis=1)
+                end = t0 + h + 1
+                arm = np.all((T[idx, t0:end] == action) & (mask[idx, t0:end] > 0.5), axis=1)
                 if not np.any(arm):
                     continue
-                y = Y[idx, t0 + h]
-                w_sel = w[arm]
-                y_sel = y[arm]
-                mu[h] = float(np.sum(w_sel * y_sel) / max(1e-6, np.sum(w_sel)))
+                den = logp_den[idx[arm], t0:end]
+                w = self._weights_up_to(np.zeros_like(den), den, mask[idx[arm], t0:end], h)
+                if w.sum() > 0:
+                    mu[h] = np.average(Y[idx[arm], end - 1].reshape(-1), weights=w)
             mu_samples.append(mu)
-        mu_samples = np.stack(mu_samples, axis=0)
-        mu = np.nanmean(mu_samples, axis=0)
-        ci_low, ci_high = _bootstrap_ci(mu_samples, alpha=0.05)
+        mu = mu_samples[0]
+        ci_low, ci_high = (
+            _bootstrap_ci(np.stack(mu_samples[1:]), alpha=0.05)
+            if len(mu_samples) > 1
+            else (np.full_like(mu, np.nan), np.full_like(mu, np.nan))
+        )
         n_eff = int(np.sum(sel))
         valid = bool(np.isfinite(mu).all())
 

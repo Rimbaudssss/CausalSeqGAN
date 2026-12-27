@@ -6,15 +6,14 @@ covers its code, not the source datasets.
 
 ## Trajectory datasets
 
-The named datasets in `src/config.py` use these paths:
+The default CLI reads `dkt` from `data/dkt_synth.npz`. The older names
+`dkt_synth` and `irt_synth` refer to this same DKT file.
 
-| Dataset key | Local file |
-| --- | --- |
-| `irt_synth` | `data/dkt_synth.npz` |
-| `assist09` | `data/assist09.npz` |
-| `assist09_next` | `data/assist09_hint_next.npz` |
-| `oulad` | `data/oulad.npz` |
-| `statics` | `data/statics.npz` |
+Dynamic IRT cohorts are generated from `configs/revision.json`. Combine
+`binary_0`, `multi_0`, `multi_0.5`, `multi_1`, `multi_2` or `visible_2` with
+a cohort seed (711, 712 or 713), for example `multi_0_711`. The CLI uses
+30 positions and the configured student split. Simulation targets are
+excluded from the training data.
 
 Each archive contains `X`, `A`, `T`, and `Y`, with an optional valid-step mask
 `M`. `X` is `[N, d_x]`; sequence arrays share `[N, L]` as their first two
@@ -22,10 +21,26 @@ dimensions. Integer contexts and treatments use `[N, L]`, while continuous
 inputs use `[N, L, d]`. `Y` contains binary outcomes. `M` is `[N, L]` with
 ones for valid steps. Context and treatment indices must be nonnegative.
 
-Use `--data-npz path/to/dataset.npz` for a custom dataset. The original
-raw-event preprocessing pipelines for the observational datasets are not part
-of this code release; those named datasets require prepared archives conforming
-to this interface.
+Use `--data-npz path/to/dataset.npz` for custom arrays. The trajectory CLI
+expects scalar item codes, action codes and binary outcomes at each step.
+
+### Observational records
+
+Place the source files under `data/raw/` using the paths in
+[observations.py](../scripts/revision/observations.py). Prepare the student
+splits and temporally ordered targets before training.
+
+```sh
+python -m scripts.revision.observations --raw data/raw --out results/revision/run_20261225_175257/observations --prepare-only
+python main.py train --datasets assist09,statics,oulad
+```
+
+ASSIST09 uses the next distinct original question, Statics2011 the next
+ordered step and OULAD a subsequent submission window. Omit `--prepare-only`
+to also compute behaviour coverage. See the
+[observation protocol](../scripts/revision/observations_protocol.md).
+The prepared files under `data/` listed in `src/config.py` belong to the
+`reference` command.
 
 ### DKT-Synth
 
@@ -80,7 +95,10 @@ covariates. See their required-column checks in `src/data_rct.py` before
 substituting a source file. The fixed benchmark retains 118 binary treatment
 tasks from 76 experiments across the three sources.
 
-Fitted assets are expected under `checkpoints/rct/`. The complete saved
-baseline prediction matrix is a separate local input at
-`results/rct/fold_predictions.csv`; the public aggregate reference CSVs in
-`benchmarks/rct/` do not contain participant predictions.
+The direct trial evaluation excludes contradictory assignments and uses
+98,113 student-task records. It scores the 10 comparators from the verified
+archive at `results/revision/audit_20261226/rct/corrected/training_cutoff/`.
+That directory includes `complete.json`, `fold_predictions.csv`, `mapping.csv`,
+`metrics.csv` and the other files verified by its manifest. The score-only
+inputs are unnecessary for `python main.py rct --fit-only`. Public CSVs in
+`benchmarks/rct/` contain aggregate metrics only.

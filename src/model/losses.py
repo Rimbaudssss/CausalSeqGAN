@@ -65,7 +65,7 @@ def gradient_penalty(
         retain_graph=True,
         only_inputs=True,
     )[0]
-    grad = grad.view(bsz, -1)
+    grad = grad.reshape(bsz, -1)
     norm = grad.norm(2, dim=1)
     return ((norm - 1.0) ** 2).mean()
 

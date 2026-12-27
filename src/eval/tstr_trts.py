@@ -492,7 +492,7 @@ def run_tstr_trts(
         _infer_vocab_size_torch(real_test.T, default=1),
     )
     rows = []
-    for setting, train_batch in [("TRTS", real_train), ("TSTR", synth)]:
+    for setting, train_batch in [("TRTR", real_train), ("TSTR", synth)]:
         current_n = int(train_batch.X.shape[0])
         if current_n > max_train_samples:
             keep_idx = rng.choice(current_n, max_train_samples, replace=False)

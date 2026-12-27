@@ -722,6 +722,11 @@ class CausalSeqGAN(nn.Module):
                     )
                 eps_t = eps[:, ti, :]
 
+            sampled_feedback = (
+                stochastic_y and self.cfg.use_y_in_dynamics and self.cfg.y_dist == "bernoulli"
+            )
+            if sampled_feedback and eps_t is None:
+                eps_t = torch.randn(bsz, self.cfg.d_eps, device=device)
             k_next, y_logits = self.step(
                 k_t, x=x, a_t=a[:, ti], t_t=t_t, eps=eps_t, causal_only=causal_only
             )
@@ -737,6 +742,10 @@ class CausalSeqGAN(nn.Module):
                 y_out = F.softmax(y_logits, dim=-1)
                 prev_y = y_out.detach()
 
+            if sampled_feedback:
+                k_next, _ = self.step(
+                    k_t, x=x, a_t=a[:, ti], t_t=t_t, eps=eps_t, y_dyn=y_out, causal_only=causal_only
+                )
             m = mask[:, ti].view(bsz, 1)
             k_next = m * k_next + (1.0 - m) * k_t
             y_logits = m * y_logits + (1.0 - m) * y_logits.detach()

@@ -1,6 +1,13 @@
 {
   "data_path": "data/dkt_synth.npz",
   "data_sha256": "f42321616e26f02a8c9637f02ea08e38ef5bf1f82539413f561e710fd3c49652",
+  "split_seed": 20261225,
+  "train": 14000,
+  "validation": 2000,
+  "test": 4000,
+  "model_seeds": [42, 43, 44],
+  "test_idx_sha256": "5091eb856f3f3c0b3921375741fe3f39b93c7b4d0dad3ef96db7c4f1a4cd8002",
+  "oracle_sha256": "fc2f8ee5a9279e0e9955f48527d4f1d20ac42b86a9c807151974ae348bf49936",
   "sequence_length": 30,
   "steps": [
     1,
@@ -15,18 +22,22 @@
     10
   ],
   "n_gen": 20,
-  "policy_protocol": "fixed 30-step paths; early-on switch10; late-on switch10; prefixes evaluated without rescaling switch",
-  "policy_prediction": "uniform open-loop intervention interface for all six predictors, including Diffusion",
-  "policy_sampling": "20 Monte Carlo draws by default, with common seed+1000003+10007*r across regimes",
-  "effect_sampling": "original seed+10007*r+13*t0+3*action, with 20 draws by default",
-  "head": "No RCT calibration head is applied; saved longitudinal generator checkpoints are evaluated directly",
-  "effect_estimand": "single-time treatment substitution at t0 followed by factual treatment path; per-person temporal average",
+  "model_selection": "CausalSeqGAN minimises validation joint negative log likelihood separately for each seed over 32 epochs.",
+  "policy_order": ["never", "always", "early_on", "late_on"],
+  "policy_protocol": "All policies start at position 0. Early-on uses treatment before position 10. Late-on uses it from position 10. Each horizon scores a prefix of the same 30-step paths.",
+  "policy_prediction": "Mean predicted response probability across students and positions. The first policy in policy_order wins an exact tie.",
+  "policy_sampling": "20 draws with a shared simulation seed of 23017 across policies. CausalSeqGAN stratifies the initial state draws and shares latent paths using seed 937141.",
+  "effect_sampling": "20 draws with the same random streams in each arm. Each rollout uses the recorded actions outside the intervention position.",
+  "head": "The trajectory model supplies the response probabilities directly.",
+  "effect_estimand": "Change treatment from 0 to 1 at t0 and average the probability difference over the next K responses, including the response at t0.",
   "metric_definitions": {
     "pehe": "RMSE of each student's time-averaged effect",
     "ate_abs_error": "absolute population time-averaged effect error",
-    "ate_curve_rmse": "RMSE of population effect curve across evaluated steps"
+    "ate_curve_rmse": "RMSE of the population effect curve across evaluated steps",
+    "policy_value_error": "Mean absolute error across the four policy values",
+    "policy_regret": "Highest reference value minus the reference value of the selected policy"
   },
-  "invalid_steps": "omitted when steps > 30-t0; no silent horizon truncation",
+  "invalid_steps": "Omit windows with t0 + steps > 30.",
   "training_performed": false,
   "device": "cuda"
 }

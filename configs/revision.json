@@ -1,0 +1,85 @@
+{
+  "split_seed": 20261225,
+  "model_seeds": [
+    42,
+    43,
+    44
+  ],
+  "data_seeds": [
+    711,
+    712,
+    713
+  ],
+  "train": 14000,
+  "validation": 2000,
+  "test": 4000,
+  "steps": 30,
+  "horizons": [
+    1,
+    5,
+    10,
+    20,
+    30
+  ],
+  "t0": [
+    0,
+    5,
+    10
+  ],
+  "draws": 20,
+  "student_bootstrap": 1000,
+  "action_budget": 10,
+  "budget_window": 20,
+  "confounding": [
+    0,
+    0.5,
+    1,
+    2
+  ],
+  "methods": [
+    "scm_causal",
+    "crn",
+    "timegan",
+    "rcgan",
+    "vae",
+    "diffusion"
+  ],
+  "ablations": [
+    "no_align",
+    "no_gan",
+    "no_align_no_gan",
+    "no_B",
+    "no_advT",
+    "no_residual",
+    "no_split",
+    "feedback",
+    "feedback_no_advT"
+  ],
+  "obs_ablations": [
+    "no_advT",
+    "feedback",
+    "feedback_no_advT"
+  ],
+  "lr_candidates": [
+    0.001,
+    0.0005
+  ],
+  "stages": [
+    30,
+    30,
+    20
+  ],
+  "batch": 1024,
+  "history_reference": {
+    "folds": 3,
+    "epochs": 8,
+    "clip": 10,
+    "min_arm": 30,
+    "min_ess": 30
+  },
+  "obs": [
+    "assist09",
+    "statics",
+    "oulad"
+  ]
+}

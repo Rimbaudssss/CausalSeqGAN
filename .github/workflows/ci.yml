@@ -33,5 +33,5 @@ jobs:
       - name: Train on generated data
         run: |
           python scripts/make_irt_semi_synth.py --out data/ci_demo.npz --n 64 --seq_len 6 --hmax 5 --seed 42
-          python main.py --data-npz data/ci_demo.npz --seq_len 6 --epochs_a 1 --epochs_b 0 --epochs_c 0 --batch_size 16 --device cpu --t0_list 0 --do_horizon 5 --no-eval_tstr --no-eval_privacy --no-eval_calibration --no_plot_cf --out_root checkpoints/smoke --results_dir results/smoke --report_path results/smoke/summary.txt
-          python -c "from pathlib import Path; assert Path('results/smoke/factual_auc.csv').is_file()"
+          python main.py --data-npz data/ci_demo.npz --seq_len 6 --epochs 1 --batch_size 16 --device cpu --out_root checkpoints/smoke
+          python -c "import numpy as np; from pathlib import Path; p=Path('checkpoints/smoke/custom/42'); assert (p/'complete.json').is_file(); assert np.isfinite(np.load(p/'factual.npz')['prediction']).all()"

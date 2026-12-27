@@ -42,10 +42,7 @@ def _predict_factual(
             out = model.forward(x=X, a=A, t=T, y=Y, mask=M)
             y_prob = torch.sigmoid(out["y_logits"])
         elif model_name == "vae":
-            mu, _logvar = model.encode(x=X, a=A, t=T, y=Y, mask=M)
-            out = model.decode(
-                x=X, a=A, t=T, mask=M, z=mu, y=Y, teacher_forcing=True, stochastic_y=False
-            )
+            out = model.predict_prefix(x=X, a=A, t=T, y=Y, mask=M)
             y_prob = torch.sigmoid(out["y_logits"])
         elif model_name == "timegan":
             z_dim = int(getattr(getattr(model, "cfg", None), "z_dim", 16))

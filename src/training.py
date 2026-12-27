@@ -118,6 +118,41 @@ def latest_checkpoint(run_dir: Path, model: str) -> Path | None:
     return max(files, key=checkpoint_order)
 
 
+def window_loss(gen, x, a, mask, states, noise, start, targets):
+    """Compare sustained-action predictions to training-only marginal means."""
+    terms = []
+    for action, reference in targets.items():
+        treatment = torch.full((len(x),), action, device=x.device, dtype=torch.long)
+
+        def step(k, j, y=None):
+            return gen.step(
+                k, x=x, a_t=a[:, j], t_t=treatment, eps=noise[:, j], y_dyn=y, causal_only=True
+            )
+
+        initial = states[:, start]
+        state, logits = step(initial, start)
+        prob = logits.sigmoid()
+        predictions = [prob]
+        if len(reference) == 2:
+            if gen.cfg.use_y_in_dynamics:
+                # Marginalise the first binary response before the second transition.
+                conditional = []
+                for bit in (0.0, 1.0):
+                    state, _ = step(initial, start, torch.full_like(prob, bit))
+                    conditional.append(step(state, start + 1)[1].sigmoid())
+                predictions.append(torch.lerp(*conditional, prob))
+            else:
+                predictions.append(step(state, start + 1)[1].sigmoid())
+        if len(predictions) != len(reference):
+            raise ValueError("Expected one or two outcomes per training window")
+        for j, (p, target) in enumerate(zip(predictions, reference)):
+            valid = mask[:, start + j]
+            n = valid.sum()
+            mean = (valid * p.flatten()).sum() / n.clamp(min=1)
+            terms.append((mean - target).abs() * (n > 0))
+    return torch.stack(terms).mean()
+
+
 def _train_adversarial_generator(
     model_name: str,
     *,
@@ -314,7 +349,13 @@ def _train_adversarial_generator(
         path = out_dir / f"ckpt_{model_name}_{stage}_ep{epoch}.pt"
         nonlocal last_ckpt_payload
         last_ckpt_payload = ckpt
-        if save_checkpoints and (int(epoch) % ckpt_every == 0):
+        if (
+            knobs.get("stage_snapshots")
+            and epoch == {"A": epochs_a, "B": epochs_b, "C": epochs_c}[stage]
+            and epoch
+        ):
+            torch.save(ckpt, path)
+        elif save_checkpoints and (int(epoch) % ckpt_every == 0):
             torch.save(ckpt, path)
         return path
 
@@ -410,32 +451,37 @@ def _train_adversarial_generator(
                 should_causal = global_step % causal_every == 0
                 should_cf = global_step % cf_every == 0
 
-                ro = gen.rollout(x=X, a=A, t_obs=T, mask=M, stochastic_y=False)  # type: ignore[attr-defined]
-                y_fake = ro["y"]
-                y_fake_in = y_fake
-                y_real_in = Y
-                if disc_input == "logits":
-                    y_fake_in = ro.get("y_logits", None)
-                    if y_fake_in is None:
-                        y_fake_in = torch.log(
-                            torch.clamp(y_fake, 0.01, 0.99) / torch.clamp(1.0 - y_fake, 0.01, 0.99)
+                paired_noise = None
+                if is_causalseqgan and knobs.get("paired_noise"):
+                    paired_noise = torch.randn(bsz, seq_len, d_eps, device=device)
+                if w_adv > 0:
+                    ro = gen.rollout(x=X, a=A, t_obs=T, mask=M, stochastic_y=False)  # type: ignore[attr-defined]
+                    y_fake = ro["y"]
+                    y_fake_in = y_fake
+                    y_real_in = Y
+                    if disc_input == "logits":
+                        y_fake_in = ro.get("y_logits", None)
+                        if y_fake_in is None:
+                            y_fake_in = torch.log(
+                                torch.clamp(y_fake, 0.01, 0.99)
+                                / torch.clamp(1.0 - y_fake, 0.01, 0.99)
+                            )
+                        y_real_in = torch.log(
+                            torch.clamp(Y, 0.01, 0.99) / torch.clamp(1.0 - Y, 0.01, 0.99)
                         )
-                    y_real_in = torch.log(
-                        torch.clamp(Y, 0.01, 0.99) / torch.clamp(1.0 - Y, 0.01, 0.99)
-                    )
-                elif disc_input == "sampled":
-                    u = torch.rand_like(y_fake)
-                    y_hard = (y_fake > u).float()
-                    y_fake_in = y_hard + (y_fake - y_fake.detach())
+                    elif disc_input == "sampled":
+                        u = torch.rand_like(y_fake)
+                        y_hard = (y_fake > u).float()
+                        y_fake_in = y_hard + (y_fake - y_fake.detach())
 
-                real_seq = disc.encode_inputs(x=X, a=A, t=T, y=y_real_in)
-                fake_seq = disc.encode_inputs(x=X, a=A, t=T, y=y_fake_in.detach())
+                    real_seq = disc.encode_inputs(x=X, a=A, t=T, y=y_real_in)
+                    fake_seq = disc.encode_inputs(x=X, a=A, t=T, y=y_fake_in.detach())
 
-                loss_d = wgan_gp_d_loss(disc, real_seq, fake_seq, gp_weight=gp_weight, mask=M)
-                opt_d.zero_grad(set_to_none=True)
-                loss_d.backward()
-                opt_d.step()
-                d_loss_accum += float(loss_d.item())
+                    loss_d = wgan_gp_d_loss(disc, real_seq, fake_seq, gp_weight=gp_weight, mask=M)
+                    opt_d.zero_grad(set_to_none=True)
+                    loss_d.backward()
+                    opt_d.step()
+                    d_loss_accum += float(loss_d.item())
 
                 loss_do = torch.tensor(0.0, device=device)
                 loss_advT = torch.tensor(0.0, device=device)
@@ -443,7 +489,11 @@ def _train_adversarial_generator(
                 loss_cf = torch.tensor(0.0, device=device)
 
                 if is_causalseqgan:
-                    eps_seq = torch.randn(bsz, seq_len, d_eps, device=device)
+                    eps_seq = (
+                        paired_noise
+                        if paired_noise is not None
+                        else torch.randn(bsz, seq_len, d_eps, device=device)
+                    )
                     tf = gen.teacher_forcing(  # type: ignore[attr-defined]
                         x=X, a=A, t=T, y=Y, mask=M, eps=eps_seq, eps_mode="random"
                     )
@@ -488,7 +538,16 @@ def _train_adversarial_generator(
                         )
 
                     if enable_causal and bool(gen_cfg.t_is_discrete) and T.ndim == 2:
-                        if (
+                        windows = knobs.get("reference_windows")
+                        if w_do > 0 and should_causal and windows is not None:
+                            if windows:
+                                start = sorted(windows)[
+                                    (global_step // causal_every) % len(windows)
+                                ]
+                                loss_do = window_loss(
+                                    gen, X, A, M, k_tf, eps_seq, start, windows[start]
+                                )
+                        elif (
                             w_do > 0.0
                             and should_causal
                             and do_horizon_train > 0
@@ -547,24 +606,24 @@ def _train_adversarial_generator(
                                 break
 
                             if ref_ok and ref_mu is not None:
-                                steps = t0 + horizon_eff + 1
+                                end_step = t0 + horizon_eff + 1
                                 t_do = torch.full((bsz,), int(action), device=device, dtype=T.dtype)
                                 ro_do = gen.rollout(  # type: ignore[attr-defined]
                                     x=X,
                                     a=A,
                                     t_obs=T,
-                                    do_t={int(t0): t_do},
+                                    do_t={j: t_do for j in range(int(t0), end_step)},
                                     mask=M,
                                     eps=eps_seq,
-                                    steps=steps,
+                                    steps=end_step,
                                     stochastic_y=False,
                                     causal_only=True,
                                 )
                                 y_do = ro_do["y"]
                                 if y_do.ndim == 3 and y_do.shape[-1] == 1:
                                     y_do = y_do.squeeze(-1)
-                                y_slice = y_do[:, int(t0) : steps]
-                                m_slice = M[:, int(t0) : steps]
+                                y_slice = y_do[:, int(t0) : end_step]
+                                m_slice = M[:, int(t0) : end_step]
                                 gen_mu = (y_slice * m_slice).sum(dim=0) / m_slice.sum(dim=0).clamp(
                                     min=1.0
                                 )
@@ -717,9 +776,12 @@ def _train_adversarial_generator(
                     loss_y = bernoulli_nll_from_logits(tf["y_logits"], Y, mask=M)
                     loss_sup = torch.tensor(0.0, device=device)
 
-                fake_seq_g = disc.encode_inputs(x=X, a=A, t=T, y=y_fake_in)
-                loss_adv = wgan_g_loss(disc, fake_seq_g, mask=M)
+                if w_adv > 0:
+                    fake_seq_g = disc.encode_inputs(x=X, a=A, t=T, y=y_fake_in)
+                    loss_adv = wgan_g_loss(disc, fake_seq_g, mask=M)
 
+                else:
+                    loss_adv = loss_y.new_zeros(())
                 loss_g = w_y * loss_y + w_sup * loss_sup + w_adv * loss_adv
                 if enable_causal:
                     loss_g = (

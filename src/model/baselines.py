@@ -320,8 +320,8 @@ class SeqVAE(nn.Module):
     ):
         bsz, seq_len = a.shape[0], a.shape[1]
         x_rep = self.x_proj(x.float())[:, None, :].expand(bsz, seq_len, x.shape[1])
-        a_enc = self.encode_a(a.view(-1, *a.shape[2:])).view(bsz, seq_len, -1)
-        t_enc = self.encode_t(t.view(-1, *t.shape[2:])).view(bsz, seq_len, -1)
+        a_enc = self.encode_a(a.reshape(-1, *a.shape[2:])).view(bsz, seq_len, -1)
+        t_enc = self.encode_t(t.reshape(-1, *t.shape[2:])).view(bsz, seq_len, -1)
         y = _ensure_3d_y(y).float()
         inp = torch.cat([x_rep, a_enc, t_enc, y], dim=-1)
         inp = self.enc_in(inp)
@@ -342,6 +342,25 @@ class SeqVAE(nn.Module):
         eps = torch.randn_like(std)
         return mu + eps * std
 
+    def predict_prefix(self, *, x, a, t, y, mask):
+        """Filter the latent state on past observations only, with a prior mean at entry."""
+        logits = []
+        for j in range(a.shape[1]):
+            z = x.new_zeros((len(x), self.cfg.z_dim))
+            if j:
+                z, _ = self.encode(x=x, a=a[:, :j], t=t[:, :j], y=y[:, :j], mask=mask[:, :j])
+            out = self.decode(
+                x=x,
+                a=a[:, : j + 1],
+                t=t[:, : j + 1],
+                mask=mask[:, : j + 1],
+                z=z,
+                y=y[:, : j + 1],
+                teacher_forcing=True,
+            )
+            logits.append(out["y_logits"][:, -1])
+        return {"y_logits": torch.stack(logits, dim=1)}
+
     def decode(
         self,
         *,
@@ -353,6 +372,8 @@ class SeqVAE(nn.Module):
         y: Optional[torch.Tensor] = None,
         teacher_forcing: bool = True,
         stochastic_y: bool = False,
+        policy: Optional[Policy] = None,
+        do_t=None,
     ) -> Dict[str, torch.Tensor]:
         bsz, seq_len = a.shape[0], a.shape[1]
         x_enc = self.x_proj(x.float())
@@ -363,6 +384,8 @@ class SeqVAE(nn.Module):
         y_out_seq = []
         for ti in range(seq_len):
             a_enc = self.encode_a(a[:, ti])
+            if policy is not None and (do_t is None or ti not in do_t):
+                t[:, ti] = policy.act(h, t_index=ti, x=x, a_t=a[:, ti], prev_y=prev_y)
             t_enc = self.encode_t(t[:, ti])
 
             parts = [x_enc, a_enc, t_enc, z]
@@ -382,7 +405,7 @@ class SeqVAE(nn.Module):
             y_logits_seq.append(y_logits)
             y_out_seq.append(y_out)
 
-            if self.cfg.use_prev_y:
+            if self.cfg.use_prev_y or policy is not None:
                 if teacher_forcing and y is not None:
                     prev_y = _ensure_3d_y(y)[:, ti, :].detach()
                 else:
@@ -430,27 +453,20 @@ class SeqVAE(nn.Module):
 
         z = torch.randn(bsz, self.cfg.z_dim, device=x.device)
 
-        if t_obs is None:
-            if policy is None:
-                raise ValueError("One of t_obs or policy must be provided.")
-            t_list = []
-            dummy_h = torch.zeros(bsz, 1, device=x.device)
-            prev_y = torch.zeros(bsz, 1, device=x.device)
-            for ti in range(steps):
-                if do_t is not None and ti in do_t:
-                    t_t = do_t[ti]
-                else:
-                    t_t = policy.act(dummy_h, t_index=ti, x=x, a_t=a[:, ti], prev_y=prev_y)
-                t_list.append(t_t)
-            t_used = torch.stack(t_list, dim=1)
-        else:
-            t_used = t_obs[:, :steps].clone()
-            if do_t is not None:
-                for ti, val in do_t.items():
-                    if 0 <= int(ti) < steps:
-                        t_used[:, int(ti)] = val
+        if t_obs is None and policy is None:
+            raise ValueError("One of t_obs or policy must be provided.")
+        t_used = (
+            t_obs[:, :steps].clone()
+            if t_obs is not None
+            else torch.zeros((bsz, steps), device=x.device, dtype=torch.long)
+        )
+        for ti, val in (do_t or {}).items():
+            if 0 <= int(ti) < steps:
+                t_used[:, int(ti)] = val
 
         dec = self.decode(
+            policy=policy,
+            do_t=do_t,
             x=x,
             a=a[:, :steps],
             t=t_used,
@@ -587,8 +603,8 @@ class SeqDiffusion(nn.Module):
     ) -> torch.Tensor:
         bsz, seq_len = a.shape[0], a.shape[1]
         x_rep = self.x_proj(x.float())[:, None, :].expand(bsz, seq_len, x.shape[1])
-        a_enc = self.encode_a(a.view(-1, *a.shape[2:])).view(bsz, seq_len, -1)
-        t_enc = self.encode_t(t.view(-1, *t.shape[2:])).view(bsz, seq_len, -1)
+        a_enc = self.encode_a(a.reshape(-1, *a.shape[2:])).view(bsz, seq_len, -1)
+        t_enc = self.encode_t(t.reshape(-1, *t.shape[2:])).view(bsz, seq_len, -1)
         y_noisy = _ensure_3d_y(y_noisy).float()
         t_emb = self.time_emb(timesteps.long())[:, None, :].expand(
             bsz, seq_len, self.cfg.time_emb_dim
